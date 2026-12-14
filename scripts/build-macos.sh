@@ -108,11 +108,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# The same icon the Windows exe embeds (assets/icon/app.rc); iconutil compiles
-# whatever sizes the set has, all downscaled from the 256px original.
+# The icon the Windows exe embeds (assets/icon/app.rc) with the margin macOS icons
+# keep: the 256px original on a transparent 320px canvas. iconutil compiles
+# whatever sizes the set has, all downscaled from it.
 iconset="$(mktemp -d)/teams.iconset"
 mkdir -p "$iconset"
-png="$repoRoot/crates/app/assets/icon/teams-fast-256.png"
+png="$repoRoot/crates/app/assets/icon/teams-fast-macos.png"
 for size in 16 32 64 128 256; do
   sips -z "$size" "$size" "$png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
 done

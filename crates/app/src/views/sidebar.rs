@@ -116,6 +116,7 @@ pub enum SidebarTab {
     Channels,
     Calendar,
     Calls,
+    Jira,
     Agents,
 }
 
@@ -127,6 +128,7 @@ impl SidebarTab {
             SidebarTab::Channels => tr("rail.teams"),
             SidebarTab::Calendar => tr("rail.calendar"),
             SidebarTab::Calls => tr("rail.calls"),
+            SidebarTab::Jira => tr("rail.jira"),
             SidebarTab::Agents => tr("rail.agents"),
         }
     }
@@ -139,6 +141,7 @@ impl SidebarTab {
             SidebarTab::Channels => "channels",
             SidebarTab::Calendar => "calendar",
             SidebarTab::Calls => "calls",
+            SidebarTab::Jira => "jira",
             SidebarTab::Agents => "agents",
         }
     }
@@ -150,6 +153,7 @@ impl SidebarTab {
             SidebarTab::Channels,
             SidebarTab::Calendar,
             SidebarTab::Calls,
+            SidebarTab::Jira,
             SidebarTab::Agents,
         ]
         .into_iter()
@@ -579,6 +583,7 @@ impl SidebarView {
             SidebarTab::Calendar => state.calendar_available(),
             SidebarTab::Channels => state.mode.capabilities().teams_and_channels,
             SidebarTab::Calls => state.mode.capabilities().calls(),
+            SidebarTab::Jira => crate::views::jira_page::JIRA_ENABLED,
             SidebarTab::Activity | SidebarTab::Chats => true,
         }
     }
@@ -660,6 +665,7 @@ impl SidebarView {
             SidebarTab::Activity
             | SidebarTab::Calendar
             | SidebarTab::Calls
+            | SidebarTab::Jira
             | SidebarTab::Agents => None,
         };
         if let Some(selection) = selection {
@@ -2385,7 +2391,7 @@ impl Render for SidebarView {
                 Some(panel) => panel.clone().into_any_element(),
                 None => div().into_any_element(),
             },
-            SidebarTab::Calls | SidebarTab::Calendar => div().into_any_element(),
+            SidebarTab::Calls | SidebarTab::Calendar | SidebarTab::Jira => div().into_any_element(),
         };
         let header = match self.tab {
             SidebarTab::Chats => Some(
@@ -2411,7 +2417,9 @@ impl Render for SidebarView {
                     .child(self.channel_filter_bar(cx)),
             ),
             SidebarTab::Agents => Some(page_header(&self.tab.title())),
-            SidebarTab::Activity | SidebarTab::Calls | SidebarTab::Calendar => None,
+            SidebarTab::Activity | SidebarTab::Calls | SidebarTab::Calendar | SidebarTab::Jira => {
+                None
+            }
         };
         v_flex()
             .debug_selector(|| "shell/islands/sidebar".into())

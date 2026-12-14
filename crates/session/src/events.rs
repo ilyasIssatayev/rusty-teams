@@ -172,7 +172,8 @@ impl TabControl {
     }
 }
 
-pub(crate) async fn open(
+/// Connects to one tab's DevTools websocket.
+pub async fn open(
     websocket_url: &str,
     with_events: bool,
 ) -> Result<(TabControl, Option<TabEvents>)> {

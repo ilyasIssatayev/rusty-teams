@@ -101,6 +101,42 @@ fn sign_in_after_browser_ready(visible_login: bool) -> BrowserSignInState {
 }
 
 static CONSUMER_REFUSED: AtomicBool = AtomicBool::new(false);
+/// A sign-in beside Teams (Jira) shows the window: the hide after the Teams sign-in waits.
+static SIDE_SIGN_IN: AtomicBool = AtomicBool::new(false);
+
+/// The managed browser's DevTools address, for tabs beside Teams such as the Jira board.
+pub fn cdp_endpoint() -> Option<String> {
+    LINUX_BROWSER
+        .get()
+        .map(|browser| endpoint(browser.config().port))
+}
+
+/// Shows the managed browser on `url` beside Teams, for a sign-in Teams does not need.
+/// The window stays until [`finish_side_sign_in`]. `false` when there is no browser or it is busy.
+pub fn request_side_sign_in(url: String) -> bool {
+    let Some(browser) = LINUX_BROWSER.get().cloned() else {
+        return false;
+    };
+    if browser.is_busy() {
+        return false;
+    }
+    SIDE_SIGN_IN.store(true, Ordering::SeqCst);
+    let teams = session::App::Teams
+        .start_url(browser.behind_mcas())
+        .to_owned();
+    app_base::runtime::handle().spawn(async move {
+        if let Err(error) = browser.login_window_at(vec![teams, url]).await {
+            log::warn!("side sign-in window failed: {error}");
+            SIDE_SIGN_IN.store(false, Ordering::SeqCst);
+        }
+    });
+    true
+}
+
+/// Lets the window hide again once Teams is signed in, as after a Teams sign-in.
+pub fn finish_side_sign_in() {
+    SIDE_SIGN_IN.store(false, Ordering::SeqCst);
+}
 
 pub fn note_backend_event(event: &BackendEvent) {
     if let BackendEvent::LiveRetry(retry) = event
@@ -361,7 +397,7 @@ async fn hide_after_login(browser: browser::Browser, headless_notify: Arc<Notify
     let mut tracker = HideAfterLogin::default();
     loop {
         tokio::time::sleep(HIDE_POLL).await;
-        if browser.is_busy() {
+        if browser.is_busy() || SIDE_SIGN_IN.load(Ordering::SeqCst) {
             tracker.stable = 0;
             continue;
         }

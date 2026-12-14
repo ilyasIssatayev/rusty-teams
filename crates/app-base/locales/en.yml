@@ -289,6 +289,7 @@ rail:
   teams: Teams
   calendar: Calendar
   calls: Calls
+  jira: Jira
   agents: Agents
   shortcut_activity: Open Activity
   shortcut_chats: Show Chats
@@ -398,6 +399,27 @@ install:
   open_release: Open release
   up_to_date: Rusty Teams is up to date
   update_failed: "Update check failed: %{detail}"
+jira:
+  page:
+    empty_column: No issues
+    loading: Loading the Jira board…
+    no_site: No Jira site set
+    no_site_hint: Put %{variable}=yourname.atlassian.net in the .env file of the folder you start the app from, then restart. The app remembers it.
+    no_browser: Jira needs the app's browser
+    no_browser_hint: The board reads Jira through the browser that holds the Teams sign-in. It works on macOS and Linux.
+    signed_out: Sign in to Jira
+    signed_out_hint: A browser window opens on %{site}. Sign in there, for example with Continue with Microsoft.
+    sign_in: Sign in
+    signing_in: Finish signing in to Jira in the browser window
+    signing_in_hint: The board loads by itself when you are signed in, and the window hides again.
+    pick_board: Choose a board
+    pick_board_hint: "%{count} boards on %{site}. The app remembers your choice; Change board switches later."
+    kind_kanban: Kanban
+    kind_scrum: Scrum
+    kind_simple: Team-managed
+    change_board: Change board
+    refresh: Refresh
+    failed: The Jira board could not load
 calls:
   notice:
     not_connected: Not connected to Teams yet

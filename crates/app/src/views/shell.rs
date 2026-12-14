@@ -17,6 +17,7 @@ use super::connection_banner::render_connection_banner;
 use super::conversation::{ConversationView, hosted_conversation};
 use super::dialog_overlay::render_task_dialog;
 use super::forward_dialog::{ForwardDialog, ForwardDialogEvent};
+use super::jira_page::JiraPage;
 use super::lightbox::Lightbox;
 use super::manage_team_page::ManageTeamPage;
 use super::notice_toast::NoticeToasts;
@@ -229,8 +230,10 @@ pub struct AppShell {
     quick_pane: Entity<QuickViewPane>,
     manage_team_page: Entity<ManageTeamPage>,
     calls_page: Entity<CallsPage>,
+    jira_page: Entity<JiraPage>,
     calendar_shown: bool,
     calls_shown: bool,
+    jira_shown: bool,
     shown_quick_view: Option<QuickView>,
     conversation: Entity<ConversationView>,
     switcher: Option<Entity<Switcher>>,
@@ -272,7 +275,10 @@ pub struct AppShell {
 }
 
 fn covers_conversation(tab: SidebarTab) -> bool {
-    matches!(tab, SidebarTab::Calendar | SidebarTab::Calls)
+    matches!(
+        tab,
+        SidebarTab::Calendar | SidebarTab::Calls | SidebarTab::Jira
+    )
 }
 
 fn shell_event(event: &AppEvent) -> bool {
@@ -355,6 +361,7 @@ impl AppShell {
         let quick_pane = cx.new(|cx| QuickViewPane::new(state.clone(), activity.clone(), cx));
         let manage_team_page = cx.new(|cx| ManageTeamPage::new(state.clone(), window, cx));
         let calls_page = cx.new(|cx| CallsPage::new(state.clone(), window, cx));
+        let jira_page = cx.new(|cx| JiraPage::new(state.clone(), cx));
         let agents_panel = crate::agents::runs_handle(cx)
             .map(|runs| cx.new(|cx| crate::agents::AgentsPanel::new(runs, cx)));
         let agents_subscription = agents_panel.as_ref().map(|panel| {
@@ -551,8 +558,10 @@ impl AppShell {
             quick_pane,
             manage_team_page,
             calls_page,
+            jira_page,
             calendar_shown: false,
             calls_shown: false,
+            jira_shown: false,
             shown_quick_view: None,
             conversation,
             switcher: None,
@@ -708,7 +717,13 @@ impl AppShell {
         }
     }
 
-    fn sync_shown(&mut self, calendar_open: bool, calls_open: bool, cx: &mut Context<Self>) {
+    fn sync_shown(
+        &mut self,
+        calendar_open: bool,
+        calls_open: bool,
+        jira_open: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.calendar_shown != calendar_open {
             self.calendar_shown = calendar_open;
             self.calendar
@@ -718,6 +733,11 @@ impl AppShell {
             self.calls_shown = calls_open;
             self.calls_page
                 .update(cx, |page, cx| page.set_shown(calls_open, cx));
+        }
+        if self.jira_shown != jira_open {
+            self.jira_shown = jira_open;
+            self.jira_page
+                .update(cx, |page, cx| page.set_shown(jira_open, cx));
         }
     }
 
@@ -1325,6 +1345,7 @@ impl AppShell {
         calendar_open: bool,
         quick_view_open: bool,
         calls_open: bool,
+        jira_open: bool,
         manage_team_open: bool,
         cx: &App,
     ) -> Div {
@@ -1352,6 +1373,11 @@ impl AppShell {
             .child(match () {
                 _ if calls_open => self
                     .calls_page
+                    .clone()
+                    .cached(StyleRefinement::default().flex_1().min_w_0().h_full())
+                    .into_any_element(),
+                _ if jira_open => self
+                    .jira_page
                     .clone()
                     .cached(StyleRefinement::default().flex_1().min_w_0().h_full())
                     .into_any_element(),
@@ -1423,14 +1449,16 @@ impl Render for AppShell {
         let calendar_tab = self.sidebar.read(cx).tab() == SidebarTab::Calendar;
         let chats_tab = self.sidebar.read(cx).tab() == SidebarTab::Chats;
         let calls_tab = self.sidebar.read(cx).tab() == SidebarTab::Calls;
+        let jira_open = self.sidebar.read(cx).tab() == SidebarTab::Jira;
         let splash = self.render_splash(window, cx);
         let calendar_open = calendar_tab;
         let calls_open = calls_tab;
-        let show_sidebar = !calendar_open && !calls_open;
-        self.sync_shown(calendar_open, calls_open, cx);
+        let show_sidebar = !calendar_open && !calls_open && !jira_open;
+        self.sync_shown(calendar_open, calls_open, jira_open, cx);
         let state = self.state.read(cx);
         let quick_view_open = chats_tab && state.quick_view.is_some();
-        let manage_team_open = !calendar_tab && !calls_tab && state.manage_team.is_some();
+        let manage_team_open =
+            !calendar_tab && !calls_tab && !jira_open && state.manage_team.is_some();
         let banner = state
             .connection_banner_text()
             .filter(|_| !self.splash.is_up())
@@ -1706,6 +1734,7 @@ impl Render for AppShell {
                             calendar_open,
                             quick_view_open,
                             calls_open,
+                            jira_open,
                             manage_team_open,
                             cx,
                         ),

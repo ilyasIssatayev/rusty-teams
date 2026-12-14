@@ -18,6 +18,11 @@ app-state = { workspace = true, features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 
+[features]
+# The Jira board in the rail. This fork only: upstream has no Jira.
+default = ["jira"]
+jira = []
+
 [dependencies]
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 app-base.workspace = true
@@ -33,6 +38,7 @@ gpui-kit.workspace = true
 regex.workspace = true
 reqwest_client.workspace = true
 graph.workspace = true
+jira.workspace = true
 libloading = "0.8"
 log = "0.4"
 mermaid-rs-renderer = { version = "=0.3.1", default-features = false }

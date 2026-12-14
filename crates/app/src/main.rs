@@ -21,6 +21,8 @@ mod linux_install;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod linux_park;
 mod linux_update;
+#[cfg(target_os = "macos")]
+mod mac_dock_icon;
 #[cfg(any(target_os = "macos", test))]
 mod mac_terminate;
 mod main_window;
@@ -531,6 +533,9 @@ fn main() {
         .with_assets(app_base::assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            // `cargo run` has no bundle, so the Dock would show a generic "exec" icon.
+            #[cfg(target_os = "macos")]
+            mac_dock_icon::install();
             cx.on_app_quit(|cx| {
                 // The process ends after this: a call report still waiting for its
                 // diagnostics or for the writer task is written now, or it is lost.

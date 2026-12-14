@@ -49,6 +49,7 @@ fn rail_items(
     calendar: bool,
     show_channels: bool,
     calls: bool,
+    jira: bool,
     agents_running: Option<usize>,
 ) -> Vec<RailItem> {
     let mut items = vec![
@@ -100,6 +101,15 @@ fn rail_items(
     }
     if !calls {
         items.retain(|item| item.tab != SidebarTab::Calls);
+    }
+    if jira {
+        items.push(RailItem {
+            tab: SidebarTab::Jira,
+            label: tr("rail.jira"),
+            shortcut_label: "Open Jira",
+            icon: IconName::LayoutGrid,
+            badge: RailBadge::None,
+        });
     }
     if let Some(running) = agents_running {
         items.push(RailItem {
@@ -279,6 +289,7 @@ impl Render for RailView {
             calendar,
             show_channels,
             calls,
+            super::jira_page::JIRA_ENABLED,
             agents,
         );
         v_flex()
@@ -305,7 +316,7 @@ mod tests {
     fn items_follow_the_spec_order() {
         let _guard = crate::i18n::locale_test_lock();
         apply_locale("en");
-        let tabs: Vec<SidebarTab> = rail_items(0, 0, false, true, true, true, None)
+        let tabs: Vec<SidebarTab> = rail_items(0, 0, false, true, true, true, false, None)
             .iter()
             .map(|item| item.tab)
             .collect();
@@ -324,7 +335,7 @@ mod tests {
     #[test]
     fn personal_context_shows_only_activity_and_chats() {
         apply_locale("en");
-        let tabs: Vec<SidebarTab> = rail_items(0, 0, false, false, false, false, None)
+        let tabs: Vec<SidebarTab> = rail_items(0, 0, false, false, false, false, false, None)
             .iter()
             .map(|item| item.tab)
             .collect();
@@ -335,7 +346,7 @@ mod tests {
     fn calendar_is_left_out_when_unavailable() {
         let _guard = crate::i18n::locale_test_lock();
         apply_locale("en");
-        let tabs: Vec<SidebarTab> = rail_items(0, 0, false, false, true, true, None)
+        let tabs: Vec<SidebarTab> = rail_items(0, 0, false, false, true, true, false, None)
             .iter()
             .map(|item| item.tab)
             .collect();
@@ -347,29 +358,45 @@ mod tests {
     fn agents_comes_last_and_only_when_actions_exist() {
         let _guard = crate::i18n::locale_test_lock();
         apply_locale("en");
-        assert_eq!(rail_items(0, 0, false, true, true, true, None).len(), 5);
-        let with_agents = rail_items(0, 0, false, true, true, true, Some(2));
+        assert_eq!(
+            rail_items(0, 0, false, true, true, true, false, None).len(),
+            5
+        );
+        let with_agents = rail_items(0, 0, false, true, true, true, false, Some(2));
         assert_eq!(with_agents.len(), 6);
         assert_eq!(with_agents[5].tab, SidebarTab::Agents);
         assert_eq!(with_agents[5].label, tr("rail.agents"));
         assert_eq!(with_agents[5].badge, RailBadge::Count(2));
         assert_eq!(
-            rail_items(0, 0, false, true, true, true, Some(0))[5].badge,
+            rail_items(0, 0, false, true, true, true, false, Some(0))[5].badge,
             RailBadge::None
         );
+    }
+
+    #[test]
+    fn jira_comes_before_agents_and_only_when_built_in() {
+        let _guard = crate::i18n::locale_test_lock();
+        apply_locale("en");
+        let without = rail_items(0, 0, false, true, true, true, false, Some(1));
+        assert!(without.iter().all(|item| item.tab != SidebarTab::Jira));
+        let tabs: Vec<SidebarTab> = rail_items(0, 0, false, true, true, true, true, Some(1))
+            .iter()
+            .map(|item| item.tab)
+            .collect();
+        assert_eq!(tabs[5..], [SidebarTab::Jira, SidebarTab::Agents]);
     }
 
     #[test]
     fn badges_follow_the_unread_inputs() {
         let _guard = crate::i18n::locale_test_lock();
         apply_locale("en");
-        let items = rail_items(3, 5, true, true, true, true, None);
+        let items = rail_items(3, 5, true, true, true, true, false, None);
         assert_eq!(items[0].badge, RailBadge::Count(3));
         assert_eq!(items[1].badge, RailBadge::Count(5));
         assert_eq!(items[2].badge, RailBadge::Dot);
         assert_eq!(items[3].badge, RailBadge::None);
         assert_eq!(items[4].badge, RailBadge::None);
-        let quiet = rail_items(0, 0, false, true, true, true, None);
+        let quiet = rail_items(0, 0, false, true, true, true, false, None);
         assert!(quiet.iter().all(|item| item.badge == RailBadge::None));
         assert_eq!(count_badge_for(usize::MAX), RailBadge::Count(u32::MAX));
     }
@@ -379,7 +406,7 @@ mod tests {
     fn every_item_shows_its_shortcut_in_the_tooltip() {
         let _guard = crate::i18n::locale_test_lock();
         apply_locale("en");
-        let items = rail_items(0, 0, false, true, true, true, None);
+        let items = rail_items(0, 0, false, true, true, true, false, None);
         assert_eq!(tooltip_text(&items[0]), "Activity (Ctrl+1)");
         assert!(items.iter().all(|item| tooltip_text(item).ends_with(')')));
     }

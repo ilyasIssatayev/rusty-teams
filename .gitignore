@@ -1,4 +1,6 @@
 target/
+# Local settings, such as TEAMS_JIRA_SITE. Never committed.
+.env
 .claude/
 # Local research under docs/; track design SoT and ADRs.
 docs/*
