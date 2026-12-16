@@ -8,14 +8,15 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use jira::{Board, BoardSummary, Card, Column, IssueKind, JiraTab};
+use jira::{Board, BoardSummary, Card, Column, IssueDetails, IssueKind, JiraTab};
 
 use super::avatar::person_avatar;
 use super::widgets::icon;
 use crate::app_state::AppState;
+use crate::backend::ConnectionState;
 use crate::i18n::{tr, tr_with};
 use crate::theme;
 
@@ -30,6 +31,7 @@ const META_BOARD: &str = "jira.board";
 const SIGN_IN_POLL: Duration = Duration::from_secs(3);
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+const STARTUP_POLL: Duration = Duration::from_secs(2);
 const HEADER_HEIGHT: f32 = 60.;
 const PAGE_PADDING: f32 = 20.;
 const COLUMN_WIDTH: f32 = 272.;
@@ -47,6 +49,7 @@ const STRIPE_WIDTH: f32 = 3.;
 const AVATAR_SIZE: f32 = 22.;
 const SUMMARY_LINES: usize = 3;
 const NOTICE_WIDTH: f32 = 420.;
+const PANEL_WIDTH: f32 = 380.;
 const TILE_WIDTH: f32 = 240.;
 const TILE_HEIGHT: f32 = 92.;
 const TILE_GAP: f32 = 12.;
@@ -72,8 +75,25 @@ enum Outcome {
     NoBrowser,
     SignedOut,
     Boards(Vec<BoardSummary>),
-    Board(Board),
+    /// The board and the signed-in account's id.
+    Board(Board, String),
     Failed(String),
+}
+
+/// The issue the details panel shows.
+enum Details {
+    Loading(String),
+    Loaded(IssueDetails),
+    Failed(String, String),
+}
+
+impl Details {
+    fn key(&self) -> &str {
+        match self {
+            Details::Loading(key) | Details::Failed(key, _) => key,
+            Details::Loaded(details) => &details.key,
+        }
+    }
 }
 
 pub struct JiraPage {
@@ -82,6 +102,14 @@ pub struct JiraPage {
     site: Option<String>,
     board: Option<Board>,
     scroll: ScrollHandle,
+    /// The signed-in Atlassian account, for "Only my issues".
+    me: Option<String>,
+    only_mine: bool,
+    details: Option<Details>,
+    /// Moves sent to Jira and not answered yet; the timed refresh waits for them.
+    moving: usize,
+    /// Why the last move was undone.
+    move_error: Option<String>,
     shown: bool,
     started: bool,
     /// Bumped by every request; an answer from an older one is dropped.
@@ -103,7 +131,7 @@ impl JiraPage {
                     cx.background_executor().timer(REFRESH_INTERVAL).await;
                     let alive = this
                         .update(cx, |page, cx| {
-                            if page.shown && page.phase == Phase::Ready {
+                            if page.shown && page.phase == Phase::Ready && page.moving == 0 {
                                 page.connect(true, cx);
                             }
                         })
@@ -115,11 +143,30 @@ impl JiraPage {
             })
             .detach();
         }
+        if site.is_some() {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(STARTUP_POLL).await;
+                    let waiting = this
+                        .update(cx, |page, cx| page.start_when_online(cx))
+                        .unwrap_or(false);
+                    if !waiting {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         let mut page = JiraPage {
             app,
             phase,
             board: None,
             scroll: ScrollHandle::new(),
+            me: demo.then(|| jira::DEMO_ACCOUNT.to_owned()),
+            only_mine: false,
+            details: None,
+            moving: 0,
+            move_error: None,
             site,
             shown: false,
             started: false,
@@ -156,6 +203,21 @@ impl JiraPage {
             self.connect(true, cx);
         }
         cx.notify();
+    }
+
+    /// Loads the board in the background once Teams is online, so the page is ready before
+    /// it is opened. Online means the managed browser runs hidden again, so the Jira tab never
+    /// shows up in a sign-in window. `true` while it still waits.
+    fn start_when_online(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.started {
+            return false;
+        }
+        if self.app.read(cx).connection != ConnectionState::Online {
+            return true;
+        }
+        self.started = true;
+        self.connect(false, cx);
+        false
     }
 
     fn saved_board(&self, cx: &App) -> Option<u64> {
@@ -199,7 +261,8 @@ impl JiraPage {
             Outcome::NoBrowser => Phase::NoBrowser,
             Outcome::SignedOut => Phase::SignedOut,
             Outcome::Failed(reason) => Phase::Failed(reason),
-            Outcome::Board(board) => {
+            Outcome::Board(board, me) => {
+                self.me = Some(me);
                 self.set_board(Some(board), cx);
                 Phase::Ready
             }
@@ -282,7 +345,7 @@ impl JiraPage {
                     .unwrap_or(Outcome::SignedOut);
                 // Only a loaded board or board list ends the sign-in. Anything else, such as
                 // a tab still loading while the browser restarts, is asked again.
-                if !matches!(outcome, Outcome::Boards(_) | Outcome::Board(_)) {
+                if !matches!(outcome, Outcome::Boards(_) | Outcome::Board(..)) {
                     continue;
                 }
                 finish_sign_in_window();
@@ -300,6 +363,123 @@ impl JiraPage {
         self.generation += 1;
         self.phase = Phase::SignedOut;
         cx.notify();
+    }
+
+    fn toggle_only_mine(&mut self, cx: &mut Context<Self>) {
+        self.only_mine = !self.only_mine;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    /// Opens the details panel. The demo builds it from the card; an account reads the issue.
+    fn open_issue(&mut self, key: String, cx: &mut Context<Self>) {
+        if self.phase == Phase::Demo {
+            let card = self
+                .board
+                .iter()
+                .flat_map(|board| &board.columns)
+                .flat_map(|column| column.cards.iter().map(move |card| (column, card)))
+                .find(|(_, card)| card.key == key);
+            if let Some((column, card)) = card {
+                self.details = Some(Details::Loaded(demo_details(column, card)));
+            }
+            cx.notify();
+            return;
+        }
+        let Some(site) = self.site.clone() else {
+            return;
+        };
+        self.details = Some(Details::Loading(key.clone()));
+        let asked = key.clone();
+        let task = app_base::runtime::handle().spawn(async move {
+            let endpoint = browser_endpoint().ok_or(jira::Error::NoBrowser)?;
+            JiraTab::open(&endpoint, &site).await?.issue(&asked).await
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = task
+                .await
+                .unwrap_or_else(|error| Err(jira::Error::Tab(error.to_string())));
+            this.update(cx, |page, cx| {
+                // A panel closed or moved to another card in the meantime keeps its state.
+                if page.details.as_ref().map(Details::key) != Some(key.as_str()) {
+                    return;
+                }
+                page.details = Some(match answer {
+                    Ok(details) => Details::Loaded(details),
+                    Err(error) => Details::Failed(key, error.to_string()),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn close_details(&mut self, cx: &mut Context<Self>) {
+        self.details = None;
+        cx.notify();
+    }
+
+    /// Drops a card before `before`, or at the end of the column when `None`. The board shows
+    /// the move at once; Jira gets the status change (another column) and the new rank. When
+    /// Jira refuses, the card goes back and the reason shows above the board.
+    fn drop_card(
+        &mut self,
+        dragged: &DraggedCard,
+        to: usize,
+        before: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if before.as_deref() == Some(dragged.key.as_str()) {
+            return;
+        }
+        let Some(board) = self.board.as_mut() else {
+            return;
+        };
+        let previous = board.clone();
+        let Some(placed) = place_card(board, &dragged.key, to, before.as_deref()) else {
+            return;
+        };
+        self.move_error = None;
+        cx.notify();
+        if self.phase == Phase::Demo {
+            return;
+        }
+        let Some(site) = self.site.clone() else {
+            return;
+        };
+        self.moving += 1;
+        let key = dragged.key.clone();
+        let task = app_base::runtime::handle().spawn(async move {
+            let endpoint = browser_endpoint().ok_or(jira::Error::NoBrowser)?;
+            let tab = JiraTab::open(&endpoint, &site).await?;
+            if let Some(status_ids) = &placed.status_ids {
+                tab.move_to(&key, status_ids).await?;
+            }
+            tab.rank(&key, placed.before.as_deref(), placed.after.as_deref())
+                .await
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = task
+                .await
+                .unwrap_or_else(|error| Err(jira::Error::Tab(error.to_string())));
+            this.update(cx, |page, cx| {
+                page.moving -= 1;
+                if let Err(error) = answer {
+                    page.set_board(Some(previous), cx);
+                    page.move_error = Some(error.to_string());
+                }
+                // Jira decides where the issue really lands (a status can map elsewhere,
+                // days in status restart): read the board back.
+                if page.moving == 0 && page.phase == Phase::Ready {
+                    page.connect(true, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 
@@ -344,14 +524,14 @@ async fn round_trip(site: String, board: Option<u64>) -> Outcome {
         Err(jira::Error::NoBrowser) => return Outcome::NoBrowser,
         Err(error) => return Outcome::Failed(error.to_string()),
     };
-    match tab.signed_in().await {
-        Ok(true) => {}
-        Ok(false) => return Outcome::SignedOut,
+    let me = match tab.account_id().await {
+        Ok(Some(me)) => me,
+        Ok(None) => return Outcome::SignedOut,
         Err(error) => return Outcome::Failed(error.to_string()),
-    }
+    };
     if let Some(id) = board {
         match tab.board(id).await {
-            Ok(board) => return Outcome::Board(board),
+            Ok(board) => return Outcome::Board(board, me),
             Err(jira::Error::SignedOut) => return Outcome::SignedOut,
             // The saved board is gone or not visible any more: pick again.
             Err(jira::Error::Status(400 | 403 | 404)) => {}
@@ -427,7 +607,7 @@ fn days_badge(days: i64) -> Div {
         .child(format!("{days}d"))
 }
 
-fn card_element(card: &Card, directory: &crate::data::Directory) -> Stateful<Div> {
+fn card_element(card: &Card, selected: bool, directory: &crate::data::Directory) -> Stateful<Div> {
     let parent = card.parent.as_ref().map(|parent| {
         h_flex()
             .gap(px(6.))
@@ -480,7 +660,12 @@ fn card_element(card: &Card, directory: &crate::data::Directory) -> Stateful<Div
         .h(px(CARD_HEIGHT))
         .rounded(px(8.))
         .overflow_hidden()
-        .bg(theme::surface_raised())
+        .bg(if selected {
+            theme::accent_soft()
+        } else {
+            theme::surface_raised()
+        })
+        .hover(|card| card.bg(theme::popup_hover()))
         .child(
             div()
                 .w(px(STRIPE_WIDTH))
@@ -542,14 +727,8 @@ fn visible_cells(
     )
 }
 
-fn board_size(board: &Board) -> (f32, f32) {
-    let columns = board.columns.len() as f32;
-    let rows = board
-        .columns
-        .iter()
-        .map(|column| column.cards.len())
-        .max()
-        .unwrap_or(0) as f32;
+fn board_size(columns: usize, rows: usize) -> (f32, f32) {
+    let (columns, rows) = (columns as f32, rows as f32);
     let width = 2. * PAGE_PADDING + columns * COLUMN_WIDTH + (columns - 1.).max(0.) * COLUMN_GAP;
     let height = 2. * PAGE_PADDING
         + COLUMN_HEADER_HEIGHT
@@ -558,9 +737,11 @@ fn board_size(board: &Board) -> (f32, f32) {
     (width, height)
 }
 
-fn column_header(column: &Column) -> Div {
+/// `shown` is the number of cards left after the filter; the WIP limit counts every card.
+fn column_header(column: &Column, shown: usize) -> Div {
     let over_limit = column.over_limit();
     let count = match column.max {
+        _ if shown != column.cards.len() => format!("{shown} / {}", column.cards.len()),
         Some(max) => format!("{} / {max}", column.cards.len()),
         None => column.cards.len().to_string(),
     };
@@ -672,6 +853,210 @@ fn board_tile(board: &BoardSummary, cx: &mut Context<JiraPage>) -> Stateful<Div>
         )
 }
 
+/// The demo has no Jira to ask: the panel shows what the card holds.
+fn demo_details(column: &Column, card: &Card) -> IssueDetails {
+    IssueDetails {
+        key: card.key.clone(),
+        summary: card.summary.clone(),
+        status: Some(column.name.clone()),
+        kind: card.kind,
+        kind_name: None,
+        priority: card.priority.clone(),
+        assignee: card.assignee.clone(),
+        reporter: None,
+        labels: card.labels.clone(),
+        parent: card.parent.clone(),
+        description: tr("jira.page.demo_description"),
+        created: None,
+        updated: None,
+    }
+}
+
+fn detail_row(label: String, value: Option<String>) -> Option<Div> {
+    let value = value.filter(|value| !value.is_empty())?;
+    Some(
+        h_flex()
+            .gap(px(12.))
+            .items_start()
+            .child(
+                div()
+                    .w(px(90.))
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(theme::text_muted())
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(13.))
+                    .text_color(theme::text())
+                    .child(value),
+            ),
+    )
+}
+
+fn issue_details(details: &IssueDetails) -> Div {
+    let date = |time: Option<chrono::DateTime<chrono::Utc>>| {
+        time.map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%-d %b %Y")
+                .to_string()
+        })
+    };
+    let rows = [
+        detail_row(tr("jira.page.field_status"), details.status.clone()),
+        detail_row(tr("jira.page.field_type"), details.kind_name.clone()),
+        detail_row(tr("jira.page.field_priority"), details.priority.clone()),
+        detail_row(tr("jira.page.field_assignee"), details.assignee.clone()),
+        detail_row(tr("jira.page.field_reporter"), details.reporter.clone()),
+        detail_row(
+            tr("jira.page.field_epic"),
+            details
+                .parent
+                .as_ref()
+                .map(|parent| format!("{} {}", parent.key, parent.summary)),
+        ),
+        detail_row(tr("jira.page.field_created"), date(details.created)),
+        detail_row(tr("jira.page.field_updated"), date(details.updated)),
+    ];
+    let description = if details.description.is_empty() {
+        div()
+            .text_size(px(13.))
+            .text_color(theme::text_faint())
+            .child(tr("jira.page.no_description"))
+    } else {
+        div()
+            .text_size(px(13.))
+            .line_height(px(19.))
+            .text_color(theme::text())
+            .child(details.description.clone())
+    };
+    v_flex()
+        .gap(px(14.))
+        .child(
+            h_flex()
+                .gap(px(8.))
+                .items_start()
+                .child(
+                    div()
+                        .mt(px(5.))
+                        .size(px(10.))
+                        .flex_none()
+                        .rounded(px(2.))
+                        .bg(kind_color(details.kind)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text())
+                        .child(details.summary.clone()),
+                ),
+        )
+        .child(v_flex().gap(px(8.)).children(rows.into_iter().flatten()))
+        .when(!details.labels.is_empty(), |panel| {
+            panel.child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(details.labels.iter().map(|label| label_chip(label))),
+            )
+        })
+        .child(div().w_full().h(px(1.)).bg(theme::border()))
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text_muted())
+                .child(tr("jira.page.description")),
+        )
+        .child(description)
+}
+
+/// A card on the move: its own drag preview too.
+#[derive(Clone)]
+struct DraggedCard {
+    key: String,
+    summary: String,
+}
+
+impl Render for DraggedCard {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .w(px(COLUMN_WIDTH - 2. * COLUMN_INSET))
+            .p(px(CARD_PADDING))
+            .gap(px(4.))
+            .rounded(px(8.))
+            .bg(theme::surface_raised())
+            .shadow_lg()
+            .opacity(0.92)
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::text_muted())
+                    .child(self.key.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(theme::text())
+                    .line_clamp(2)
+                    .child(self.summary.clone()),
+            )
+    }
+}
+
+/// What Jira needs to repeat a move made on the board.
+#[derive(Debug, PartialEq, Eq)]
+struct Placed {
+    /// The target column's statuses, when the card changed column.
+    status_ids: Option<Vec<String>>,
+    /// The card now right after the moved one, if any.
+    before: Option<String>,
+    /// The card now right before it, used when it went last.
+    after: Option<String>,
+}
+
+/// Moves `key` into column `to`, before `before` or last. `None` when the card is not on
+/// the board, the column does not exist, or nothing would change.
+fn place_card(board: &mut Board, key: &str, to: usize, before: Option<&str>) -> Option<Placed> {
+    if to >= board.columns.len() {
+        return None;
+    }
+    let from = board
+        .columns
+        .iter()
+        .position(|column| column.cards.iter().any(|card| card.key == key))?;
+    let at = board.columns[from]
+        .cards
+        .iter()
+        .position(|card| card.key == key)?;
+    let card = board.columns[from].cards.remove(at);
+    let target = &mut board.columns[to].cards;
+    let index = before
+        .and_then(|before| target.iter().position(|card| card.key == before))
+        .unwrap_or(target.len());
+    if from == to && index == at {
+        target.insert(index, card);
+        return None;
+    }
+    target.insert(index, card);
+    let before = target.get(index + 1).map(|card| card.key.clone());
+    let after = index
+        .checked_sub(1)
+        .and_then(|previous| target.get(previous))
+        .map(|card| card.key.clone());
+    Some(Placed {
+        status_ids: (from != to).then(|| board.columns[to].status_ids.clone()),
+        before,
+        after,
+    })
+}
+
 fn notice(title: String, hint: Option<String>) -> Div {
     v_flex()
         .max_w(px(NOTICE_WIDTH))
@@ -706,14 +1091,29 @@ fn centered(content: impl IntoElement) -> Div {
 impl JiraPage {
     /// One scroller for the whole board. A scroll redraws the page, which builds only the
     /// cards on screen; the column headers stay at the top while the cards scroll under them.
-    fn board_view(&self, window: &Window, cx: &App) -> AnyElement {
+    fn board_view(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let Some(board) = &self.board else {
             return centered(notice(tr("jira.page.loading"), None)).into_any_element();
         };
         let directory = &self.app.read(cx).directory;
-        let shown = self.scroll.bounds().size;
-        let viewport = if shown.width > px(0.) && shown.height > px(0.) {
-            shown
+        let me = self.me.as_deref();
+        let shown: Vec<Vec<&Card>> = board
+            .columns
+            .iter()
+            .map(|column| {
+                column
+                    .cards
+                    .iter()
+                    .filter(|card| {
+                        !self.only_mine || (me.is_some() && card.assignee_id.as_deref() == me)
+                    })
+                    .collect()
+            })
+            .collect();
+        let selected = self.details.as_ref().map(Details::key);
+        let painted = self.scroll.bounds().size;
+        let viewport = if painted.width > px(0.) && painted.height > px(0.) {
+            painted
         } else {
             window.viewport_size()
         };
@@ -721,25 +1121,32 @@ impl JiraPage {
         let offset = self.scroll.offset();
         let scrolled = (-f32::from(offset.x), -f32::from(offset.y));
         let (columns, rows) = visible_cells(board.columns.len(), viewport, scrolled);
-        let (width, height) = board_size(board);
+        let rows_needed = shown.iter().map(Vec::len).max().unwrap_or(0);
+        let (width, height) = board_size(board.columns.len(), rows_needed);
         let height = height.max(viewport.1);
         let header_top = scrolled.1.max(PAGE_PADDING);
         let cards_top = PAGE_PADDING + COLUMN_HEADER_HEIGHT + COLUMN_INSET;
         let mut layer = div().relative().w(px(width)).h(px(height));
         for index in columns {
             let column = &board.columns[index];
+            let cards = &shown[index];
             let left = PAGE_PADDING + index as f32 * (COLUMN_WIDTH + COLUMN_GAP);
             layer = layer.child(
                 div()
+                    .id(SharedString::from(format!("jira-column-{index}")))
                     .absolute()
                     .left(px(left))
                     .top(px(PAGE_PADDING))
                     .w(px(COLUMN_WIDTH))
                     .h(px(height - 2. * PAGE_PADDING))
                     .rounded(px(10.))
-                    .bg(theme::row_hover()),
+                    .bg(theme::row_hover())
+                    .drag_over::<DraggedCard>(|style, _, _, _| style.bg(theme::drop_background()))
+                    .on_drop(cx.listener(move |this, dragged: &DraggedCard, _, cx| {
+                        this.drop_card(dragged, index, None, cx)
+                    })),
             );
-            if column.cards.is_empty() {
+            if cards.is_empty() {
                 layer = layer.child(
                     div()
                         .absolute()
@@ -750,15 +1157,43 @@ impl JiraPage {
                         .child(tr("jira.page.empty_column")),
                 );
             }
-            let end = rows.end.min(column.cards.len());
+            let end = rows.end.min(cards.len());
             for row in rows.start.min(end)..end {
+                let card = cards[row];
+                let key = card.key.clone();
+                let target = card.key.clone();
+                let dragged = DraggedCard {
+                    key: card.key.clone(),
+                    summary: card.summary.clone(),
+                };
                 layer = layer.child(
                     div()
+                        .id(SharedString::from(format!("jira-cell-{}", card.key)))
                         .absolute()
                         .left(px(left + COLUMN_INSET))
                         .top(px(cards_top + row as f32 * (CARD_HEIGHT + CARD_GAP)))
                         .w(px(COLUMN_WIDTH - 2. * COLUMN_INSET))
-                        .child(card_element(&column.cards[row], directory)),
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.open_issue(key.clone(), cx)),
+                        )
+                        .on_drag(dragged, |dragged, _, _, cx| {
+                            let ghost = dragged.clone();
+                            cx.new(|_| ghost)
+                        })
+                        // A card dropped on another card goes right before it.
+                        .drag_over::<DraggedCard>(|style, _, _, _| {
+                            style.pt(px(6.)).bg(theme::drop_background())
+                        })
+                        .on_drop(cx.listener(move |this, dragged: &DraggedCard, _, cx| {
+                            this.drop_card(dragged, index, Some(target.clone()), cx)
+                        }))
+                        .child(card_element(
+                            card,
+                            selected == Some(card.key.as_str()),
+                            directory,
+                        )),
                 );
             }
             layer = layer.child(
@@ -768,20 +1203,87 @@ impl JiraPage {
                     .top(px(header_top))
                     .rounded(px(10.))
                     .bg(theme::surface())
-                    .child(column_header(column)),
+                    .child(column_header(column, cards.len())),
             );
         }
         div()
             .id("jira-board")
             .debug_selector(|| JIRA_BOARD_TAG.into())
             .flex_1()
-            .min_h_0()
-            .w_full()
+            .min_w_0()
+            .h_full()
             .track_scroll(&self.scroll)
             .overflow_scroll()
             .restrict_scroll_to_axis()
             .child(layer)
             .into_any_element()
+    }
+
+    fn details_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let details = self.details.as_ref()?;
+        let key = details.key().to_owned();
+        let link = self
+            .site
+            .as_ref()
+            .map(|site| format!("{site}/browse/{key}"));
+        let top = h_flex()
+            .h(px(48.))
+            .flex_none()
+            .px(px(16.))
+            .gap(px(8.))
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_muted())
+                    .child(key),
+            )
+            .children(link.map(|link| {
+                Button::new("jira-open-in-jira")
+                    .small()
+                    .icon(IconName::ExternalLink)
+                    .label(tr("jira.page.open_in_jira"))
+                    .on_click(move |_, _, cx| app_base::open_link::open_url(cx, &link))
+            }))
+            .child(
+                Button::new("jira-close-details")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Close)
+                    .on_click(cx.listener(|this, _, _, cx| this.close_details(cx))),
+            );
+        let content = match details {
+            Details::Loading(_) => notice(tr("jira.page.loading_issue"), None).into_any_element(),
+            Details::Failed(_, reason) => {
+                notice(tr("jira.page.issue_failed"), Some(reason.clone())).into_any_element()
+            }
+            Details::Loaded(details) => issue_details(details).into_any_element(),
+        };
+        Some(
+            v_flex()
+                .w(px(PANEL_WIDTH))
+                .h_full()
+                .flex_none()
+                .bg(theme::surface_raised())
+                .child(top)
+                .child(div().w_full().h(px(1.)).flex_none().bg(theme::border()))
+                .child(
+                    v_flex()
+                        .id("jira-details")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .restrict_scroll_to_axis()
+                        .p(px(16.))
+                        .gap(px(14.))
+                        .child(content),
+                )
+                .into_any_element(),
+        )
     }
 
     fn board_picker(
@@ -833,7 +1335,49 @@ impl JiraPage {
     fn body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let site = self.site.clone().unwrap_or_default();
         match &self.phase {
-            Phase::Demo | Phase::Ready => self.board_view(window, cx),
+            Phase::Demo | Phase::Ready => v_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .children(self.move_error.clone().map(|reason| {
+                    h_flex()
+                        .flex_none()
+                        .mx(px(PAGE_PADDING))
+                        .mt(px(12.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .gap(px(10.))
+                        .items_center()
+                        .rounded(px(8.))
+                        .bg(theme::red_tint())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(13.))
+                                .text_color(theme::text())
+                                .child(tr_with("jira.page.move_failed", &[("reason", &reason)])),
+                        )
+                        .child(
+                            Button::new("jira-move-error-close")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.move_error = None;
+                                    cx.notify();
+                                })),
+                        )
+                }))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.board_view(window, cx))
+                        .children(self.details_panel(cx)),
+                )
+                .into_any_element(),
             Phase::NoSite => centered(notice(
                 tr("jira.page.no_site"),
                 Some(tr_with("jira.page.no_site_hint", &[("variable", SITE_ENV)])),
@@ -910,6 +1454,22 @@ impl Render for JiraPage {
                     .text_color(theme::text_muted())
                     .child(board.name.clone())
             }))
+            .when(ready || self.phase == Phase::Demo, |header| {
+                header.child(
+                    Button::new("jira-only-mine")
+                        .label(tr("jira.page.only_mine"))
+                        .when(self.only_mine, |button| button.primary())
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_only_mine(cx))),
+                )
+            })
+            .when(self.moving > 0, |header| {
+                header.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .child(tr("jira.page.saving")),
+                )
+            })
             .when(ready, |header| {
                 header
                     .child(
@@ -942,7 +1502,7 @@ impl Render for JiraPage {
 #[cfg(test)]
 mod tests {
     use super::{
-        CARD_GAP, CARD_HEIGHT, COLUMN_GAP, COLUMN_WIDTH, PAGE_PADDING, env_file_value,
+        CARD_GAP, CARD_HEIGHT, COLUMN_GAP, COLUMN_WIDTH, PAGE_PADDING, env_file_value, place_card,
         visible_cells,
     };
 
@@ -964,6 +1524,60 @@ mod tests {
         assert_eq!(columns.end, 8);
         assert!(rows.start >= 18 && rows.start <= 20);
         assert!(rows.end - rows.start <= 7);
+    }
+
+    fn keys(board: &jira::Board) -> Vec<Vec<String>> {
+        board
+            .columns
+            .iter()
+            .map(|column| column.cards.iter().map(|card| card.key.clone()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_card_dropped_on_another_column_takes_its_statuses() {
+        let mut board = jira::demo_board();
+        let placed = place_card(&mut board, "DEMO-101", 3, Some("DEMO-301")).unwrap();
+        assert_eq!(placed.status_ids, Some(vec!["In progress".to_owned()]));
+        assert_eq!(placed.before.as_deref(), Some("DEMO-301"));
+        assert_eq!(placed.after.as_deref(), Some("DEMO-202"));
+        let keys = keys(&board);
+        assert!(!keys[0].contains(&"DEMO-101".to_owned()));
+        assert_eq!(keys[3][..3], ["DEMO-202", "DEMO-101", "DEMO-301"]);
+    }
+
+    #[test]
+    fn a_card_dropped_on_an_empty_column_goes_last_with_no_neighbours() {
+        let mut board = jira::demo_board();
+        let placed = place_card(&mut board, "DEMO-101", 1, None).unwrap();
+        assert_eq!(placed.before, None);
+        assert_eq!(placed.after, None);
+        assert_eq!(keys(&board)[1], ["DEMO-101"]);
+    }
+
+    #[test]
+    fn reordering_in_a_column_keeps_the_status() {
+        let mut board = jira::demo_board();
+        let placed = place_card(&mut board, "DEMO-201", 0, Some("DEMO-101")).unwrap();
+        assert_eq!(placed.status_ids, None);
+        assert_eq!(keys(&board)[0], ["DEMO-201", "DEMO-101", "DEMO-102"]);
+        let last = place_card(&mut board, "DEMO-201", 0, None).unwrap();
+        assert_eq!(last.after.as_deref(), Some("DEMO-102"));
+        assert_eq!(last.before, None);
+    }
+
+    #[test]
+    fn a_drop_that_changes_nothing_is_ignored() {
+        let mut board = jira::demo_board();
+        let before = board.clone();
+        assert_eq!(
+            place_card(&mut board, "DEMO-102", 0, Some("DEMO-201")),
+            None
+        );
+        assert_eq!(place_card(&mut board, "DEMO-201", 0, None), None);
+        assert_eq!(place_card(&mut board, "DEMO-999", 0, None), None);
+        assert_eq!(place_card(&mut board, "DEMO-101", 99, None), None);
+        assert_eq!(board, before);
     }
 
     #[test]

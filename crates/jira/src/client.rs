@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use session::TabControl;
 
 use crate::board::{Board, build_board};
+use crate::details::{DETAIL_FIELDS, DetailIssue, IssueDetails, is_issue_key};
 use crate::models::{BoardConfiguration, Issue, IssuePage};
 
 /// A JSON page on the site that loads without a sign-in: the tab only needs the origin.
@@ -44,6 +45,8 @@ pub enum Error {
     Status(u16),
     /// The answer was not the JSON the board reads.
     Shape,
+    /// The issue's workflow has no step into the target column's statuses.
+    NoTransition,
 }
 
 impl fmt::Display for Error {
@@ -58,6 +61,10 @@ impl fmt::Display for Error {
             Error::SignedOut => write!(formatter, "not signed in to Jira"),
             Error::Status(status) => write!(formatter, "Jira answered {status}"),
             Error::Shape => write!(formatter, "Jira answered something unexpected"),
+            Error::NoTransition => write!(
+                formatter,
+                "the workflow does not allow this move; open the issue in Jira to change its status"
+            ),
         }
     }
 }
@@ -162,13 +169,29 @@ impl JiraTab {
         Err(Error::Tab("no tab on the site".into()))
     }
 
-    /// True when the browser profile holds an Atlassian session for this site.
-    pub async fn signed_in(&self) -> Result<bool> {
+    /// The signed-in account's id, or `None` when the browser profile holds no Atlassian
+    /// session for this site.
+    pub async fn account_id(&self) -> Result<Option<String>> {
         match self.get::<Value>("/rest/api/3/myself").await {
-            Ok(_) => Ok(true),
-            Err(Error::SignedOut) => Ok(false),
+            Ok(me) => Ok(Some(
+                me.get("accountId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            )),
+            Err(Error::SignedOut) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    pub async fn issue(&self, key: &str) -> Result<IssueDetails> {
+        if !is_issue_key(key) {
+            return Err(Error::Shape);
+        }
+        let issue: DetailIssue = self
+            .get(&format!("/rest/api/3/issue/{key}?fields={DETAIL_FIELDS}"))
+            .await?;
+        Ok(issue.into())
     }
 
     /// Every board the account can see, sorted by name.
@@ -208,16 +231,41 @@ impl JiraTab {
         Ok(build_board(config, issues, Utc::now()))
     }
 
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let answer = self
-            .control
-            .evaluate(&fetch_script(&self.site, path))
-            .await
-            .map_err(|error| Error::Tab(error.to_string()))?;
-        let answer: PageAnswer = serde_json::from_value(answer).map_err(|_| Error::Shape)?;
-        if answer.origin != self.site {
-            return Err(Error::Tab("the tab left the Jira site".into()));
+    /// Moves the issue into a column: runs the first workflow transition that ends in one of
+    /// `status_ids`, as Jira's own board does when a card is dropped on a column.
+    pub async fn move_to(&self, key: &str, status_ids: &[String]) -> Result<()> {
+        if !is_issue_key(key) {
+            return Err(Error::Shape);
         }
+        let list: TransitionList = self
+            .get(&format!("/rest/api/3/issue/{key}/transitions"))
+            .await?;
+        let transition =
+            pick_transition(&list.transitions, status_ids).ok_or(Error::NoTransition)?;
+        self.send(
+            "POST",
+            &format!("/rest/api/3/issue/{key}/transitions"),
+            &json!({ "transition": { "id": transition.id } }),
+        )
+        .await
+    }
+
+    /// Ranks the issue right before `before`, or right after `after` when it goes last.
+    pub async fn rank(&self, key: &str, before: Option<&str>, after: Option<&str>) -> Result<()> {
+        let keys = [Some(key), before, after];
+        if keys.into_iter().flatten().any(|key| !is_issue_key(key)) {
+            return Err(Error::Shape);
+        }
+        let body = match (before, after) {
+            (Some(before), _) => json!({ "issues": [key], "rankBeforeIssue": before }),
+            (None, Some(after)) => json!({ "issues": [key], "rankAfterIssue": after }),
+            (None, None) => return Ok(()),
+        };
+        self.send("PUT", "/rest/agile/1.0/issue/rank", &body).await
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let answer = self.call("GET", path, None).await?;
         match answer.status {
             200 => {}
             401 => return Err(Error::SignedOut),
@@ -225,6 +273,29 @@ impl JiraTab {
         }
         let body = answer.body.ok_or(Error::Shape)?;
         serde_json::from_str(&body).map_err(|_| Error::Shape)
+    }
+
+    /// A write. Jira answers 204 with no body; 207 from the rank call means it failed.
+    async fn send(&self, method: &str, path: &str, body: &Value) -> Result<()> {
+        let answer = self.call(method, path, Some(body)).await?;
+        match answer.status {
+            200 | 201 | 204 => Ok(()),
+            401 => Err(Error::SignedOut),
+            status => Err(Error::Status(status)),
+        }
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<PageAnswer> {
+        let answer = self
+            .control
+            .evaluate(&fetch_script(&self.site, method, path, body))
+            .await
+            .map_err(|error| Error::Tab(error.to_string()))?;
+        let answer: PageAnswer = serde_json::from_value(answer).map_err(|_| Error::Shape)?;
+        if answer.origin != self.site {
+            return Err(Error::Tab("the tab left the Jira site".into()));
+        }
+        Ok(answer)
     }
 }
 
@@ -235,17 +306,59 @@ fn issue_page_path(board_id: u64, start_at: u32) -> String {
     )
 }
 
-/// The page script: fetches `path` on the page's own origin, but only when that origin is `site`.
-fn fetch_script(site: &str, path: &str) -> String {
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Transition {
+    pub id: String,
+    pub to: TransitionTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct TransitionTarget {
+    pub id: String,
+}
+
+#[derive(Deserialize)]
+struct TransitionList {
+    #[serde(default)]
+    transitions: Vec<Transition>,
+}
+
+/// The first transition that ends in one of the column's statuses.
+pub fn pick_transition<'a>(
+    transitions: &'a [Transition],
+    status_ids: &[String],
+) -> Option<&'a Transition> {
+    transitions
+        .iter()
+        .find(|transition| status_ids.contains(&transition.to.id))
+}
+
+/// The page script: sends `method` to `path` on the page's own origin, but only when that
+/// origin is `site`. Writes carry `X-Atlassian-Token: no-check`, which Jira's XSRF check asks
+/// of a request that is not a form post.
+fn fetch_script(site: &str, method: &str, path: &str, body: Option<&Value>) -> String {
     let site = json!(site);
+    let method = json!(method);
     let path = json!(path);
+    let body = match body {
+        Some(body) => json!(body.to_string()),
+        None => Value::Null,
+    };
     format!(
         r#"(async () => {{
   const origin = location.origin;
   if (origin !== {site}) return {{ status: 0, origin }};
+  const body = {body};
+  const headers = {{ 'Accept': 'application/json' }};
+  if (body !== null) {{
+    headers['Content-Type'] = 'application/json';
+    headers['X-Atlassian-Token'] = 'no-check';
+  }}
   const response = await fetch({path}, {{
+    method: {method},
     credentials: 'same-origin',
-    headers: {{ 'Accept': 'application/json' }},
+    headers,
+    body: body === null ? undefined : body,
   }});
   const text = await response.text();
   return {{ status: response.status, origin, body: text.length > {MAX_ANSWER_CHARS} ? null : text }};
@@ -342,7 +455,12 @@ mod tests {
 
     #[test]
     fn the_script_checks_the_origin_and_quotes_the_path() {
-        let script = fetch_script("https://example.atlassian.net", "/rest/x?a=\"b\"");
+        let script = fetch_script(
+            "https://example.atlassian.net",
+            "GET",
+            "/rest/x?a=\"b\"",
+            None,
+        );
         assert!(script.contains(r#"if (origin !== "https://example.atlassian.net")"#));
         assert!(script.contains(r#"fetch("/rest/x?a=\"b\"""#));
         assert!(script.contains("credentials: 'same-origin'"));
@@ -363,6 +481,38 @@ mod tests {
         let location = list.values[0].location.as_ref().unwrap();
         assert_eq!(location.project_key.as_deref(), Some("EX"));
         assert_eq!(list.values[1].location, None);
+    }
+
+    #[test]
+    fn writes_carry_the_xsrf_header_and_a_json_body() {
+        let body = json!({ "transition": { "id": "31" } });
+        let script = fetch_script(
+            "https://example.atlassian.net",
+            "POST",
+            "/rest/api/3/issue/EX-1/transitions",
+            Some(&body),
+        );
+        assert!(script.contains(r#"method: "POST""#));
+        assert!(script.contains("'X-Atlassian-Token'] = 'no-check'"));
+        assert!(script.contains(r#"const body = "{\"transition\":{\"id\":\"31\"}}";"#));
+        let read = fetch_script("https://example.atlassian.net", "GET", "/rest/x", None);
+        assert!(read.contains("const body = null;"));
+    }
+
+    #[test]
+    fn the_transition_into_the_column_is_picked() {
+        let list: TransitionList = serde_json::from_value(json!({"transitions": [
+            {"id": "11", "name": "Start", "to": {"id": "3"}},
+            {"id": "21", "name": "Review", "to": {"id": "4"}},
+            {"id": "31", "name": "Done", "to": {"id": "5"}}
+        ]}))
+        .unwrap();
+        let review = ["4".to_owned(), "6".to_owned()];
+        assert_eq!(
+            pick_transition(&list.transitions, &review).unwrap().id,
+            "21"
+        );
+        assert_eq!(pick_transition(&list.transitions, &["9".to_owned()]), None);
     }
 
     #[test]

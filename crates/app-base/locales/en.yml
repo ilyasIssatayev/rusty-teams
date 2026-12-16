@@ -419,6 +419,23 @@ jira:
     kind_simple: Team-managed
     change_board: Change board
     refresh: Refresh
+    only_mine: Only my issues
+    saving: Saving to Jira…
+    move_failed: "The move was undone: %{reason}"
+    open_in_jira: Open in Jira
+    loading_issue: Loading the issue…
+    issue_failed: The issue could not load
+    description: Description
+    no_description: No description
+    demo_description: A made-up issue for the demo. With an account, the description from Jira shows here.
+    field_status: Status
+    field_type: Type
+    field_priority: Priority
+    field_assignee: Assignee
+    field_reporter: Reporter
+    field_epic: Epic
+    field_created: Created
+    field_updated: Updated
     failed: The Jira board could not load
 calls:
   notice:

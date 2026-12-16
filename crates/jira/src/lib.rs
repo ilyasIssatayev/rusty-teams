@@ -4,9 +4,14 @@
 mod board;
 mod client;
 mod demo;
+mod details;
 mod models;
 
 pub use board::{Board, Card, Column, IssueKind, ParentChip, build_board, parse_jira_time};
-pub use client::{BoardLocation, BoardSummary, Error, JiraTab, Result, normalize_site};
-pub use demo::demo_board;
+pub use client::{
+    BoardLocation, BoardSummary, Error, JiraTab, Result, Transition, normalize_site,
+    pick_transition,
+};
+pub use demo::{DEMO_ACCOUNT, demo_board};
+pub use details::{IssueDetails, adf_text, is_issue_key};
 pub use models::{BoardConfiguration, Issue, IssuePage};

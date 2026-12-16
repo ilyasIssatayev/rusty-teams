@@ -67,6 +67,8 @@ pub struct IssueFields {
 #[serde(rename_all = "camelCase")]
 pub struct Person {
     pub display_name: String,
+    #[serde(default)]
+    pub account_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

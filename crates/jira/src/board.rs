@@ -16,6 +16,8 @@ pub struct Column {
     pub name: String,
     /// The WIP limit, when the board sets one.
     pub max: Option<u32>,
+    /// The statuses this column stands for: a card moved here takes one of them.
+    pub status_ids: Vec<String>,
     pub cards: Vec<Card>,
 }
 
@@ -34,6 +36,8 @@ pub struct Card {
     pub kind: IssueKind,
     pub priority: Option<String>,
     pub assignee: Option<String>,
+    /// The assignee's Atlassian account id, for "Only my issues".
+    pub assignee_id: Option<String>,
     pub parent: Option<ParentChip>,
     /// Whole days since the issue last changed status category.
     pub days_in_status: Option<i64>,
@@ -75,6 +79,11 @@ pub fn build_board(config: BoardConfiguration, issues: Vec<Issue>, now: DateTime
         .map(|column| Column {
             name: column.name.clone(),
             max: column.max,
+            status_ids: column
+                .statuses
+                .iter()
+                .map(|status| status.id.clone())
+                .collect(),
             cards: Vec::new(),
         })
         .collect();
@@ -106,6 +115,10 @@ fn card(issue: Issue, now: DateTime<Utc>) -> Card {
             .issuetype
             .map_or(IssueKind::Other, |kind| IssueKind::from_name(&kind.name)),
         priority: fields.priority.map(|priority| priority.name),
+        assignee_id: fields
+            .assignee
+            .as_ref()
+            .and_then(|person| person.account_id.clone()),
         assignee: fields.assignee.map(|person| person.display_name),
         parent: fields.parent.map(|parent| ParentChip {
             key: parent.key,

@@ -3,6 +3,8 @@
 use crate::board::{Board, Card, Column, IssueKind, ParentChip};
 
 const PEOPLE: [&str; 4] = ["Alex Example", "Sam Sample", "Robin Test", "Kim Demo"];
+/// The demo viewer: cards assigned to this id are "my issues".
+pub const DEMO_ACCOUNT: &str = "demo-0";
 
 struct DemoCard {
     key: u32,
@@ -39,6 +41,7 @@ fn column(name: &str, max: Option<u32>, cards: &[DemoCard]) -> Column {
     Column {
         name: name.to_owned(),
         max,
+        status_ids: vec![name.to_owned()],
         cards: cards
             .iter()
             .map(|card| Card {
@@ -52,6 +55,7 @@ fn column(name: &str, max: Option<u32>, cards: &[DemoCard]) -> Column {
                 kind: card.kind,
                 priority: Some("Medium".to_owned()),
                 assignee: Some(PEOPLE[card.key as usize % PEOPLE.len()].to_owned()),
+                assignee_id: Some(format!("demo-{}", card.key as usize % PEOPLE.len())),
                 parent: card.epic.map(|(key, summary)| ParentChip {
                     key: format!("DEMO-{key}"),
                     summary: summary.to_owned(),
