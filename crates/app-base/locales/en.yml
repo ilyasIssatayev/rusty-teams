@@ -421,6 +421,10 @@ jira:
     refresh: Refresh
     only_mine: Only my issues
     saving: Saving to Jira…
+    session_expired: the Jira sign-in has expired, open Jira to sign in again
+    timed_out: Jira did not answer within a minute. Check your connection and try again.
+    refresh_failed: "The board could not refresh, it shows the last state: %{reason}"
+    notice_failed: "Jira board could not load: %{reason}"
     move_failed: "The move was undone: %{reason}"
     open_in_jira: Open in Jira
     loading_issue: Loading the issue…

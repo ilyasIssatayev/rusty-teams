@@ -32,6 +32,8 @@ const SIGN_IN_POLL: Duration = Duration::from_secs(3);
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const STARTUP_POLL: Duration = Duration::from_secs(2);
+/// A load that takes longer than this is given up and shown as failed.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 const HEADER_HEIGHT: f32 = 60.;
 const PAGE_PADDING: f32 = 20.;
 const COLUMN_WIDTH: f32 = 272.;
@@ -78,6 +80,8 @@ enum Outcome {
     /// The board and the signed-in account's id.
     Board(Board, String),
     Failed(String),
+    /// Jira gave no answer within [`LOAD_TIMEOUT`].
+    TimedOut,
 }
 
 /// The issue the details panel shows.
@@ -108,8 +112,10 @@ pub struct JiraPage {
     details: Option<Details>,
     /// Moves sent to Jira and not answered yet; the timed refresh waits for them.
     moving: usize,
-    /// Why the last move was undone.
-    move_error: Option<String>,
+    /// A problem shown above the board: a move that was undone or a refresh that failed.
+    banner: Option<String>,
+    /// A failure was already announced outside the page; the next one waits for a success.
+    failure_reported: bool,
     shown: bool,
     started: bool,
     /// Bumped by every request; an answer from an older one is dropped.
@@ -166,7 +172,8 @@ impl JiraPage {
             only_mine: false,
             details: None,
             moving: 0,
-            move_error: None,
+            banner: None,
+            failure_reported: false,
             site,
             shown: false,
             started: false,
@@ -241,29 +248,60 @@ impl JiraPage {
         }
         self.generation += 1;
         let generation = self.generation;
-        let task = app_base::runtime::handle().spawn(round_trip(site, board));
+        let task = app_base::runtime::handle().spawn(async move {
+            tokio::time::timeout(LOAD_TIMEOUT, round_trip(site, board))
+                .await
+                .unwrap_or(Outcome::TimedOut)
+        });
         cx.spawn(async move |this, cx| {
             let outcome = task
                 .await
                 .unwrap_or_else(|error| Outcome::Failed(error.to_string()));
-            this.update(cx, |page, cx| page.apply(generation, outcome, cx))
+            this.update(cx, |page, cx| page.apply(generation, outcome, quiet, cx))
                 .ok();
         })
         .detach();
         cx.notify();
     }
 
-    fn apply(&mut self, generation: u64, outcome: Outcome, cx: &mut Context<Self>) {
+    /// `quiet` is a refresh of a board on screen: when it fails the board stays, with the
+    /// reason above it. Any failure while the page is hidden is announced once as a notice.
+    fn apply(&mut self, generation: u64, outcome: Outcome, quiet: bool, cx: &mut Context<Self>) {
         if generation != self.generation {
             return;
+        }
+        let failure = match &outcome {
+            Outcome::NoBrowser => Some(tr("jira.page.no_browser")),
+            Outcome::Failed(reason) => Some(reason.clone()),
+            Outcome::TimedOut => Some(tr("jira.page.timed_out")),
+            // A board that worked lost its sign-in: say so. A first start without one stays quiet.
+            Outcome::SignedOut if self.board.is_some() => Some(tr("jira.page.session_expired")),
+            _ => None,
+        };
+        if let Some(reason) = &failure {
+            self.report_failure(reason, cx);
+            let keeps_board = quiet
+                && self.board.is_some()
+                && self.phase == Phase::Ready
+                && !matches!(outcome, Outcome::SignedOut);
+            if keeps_board {
+                self.banner = Some(tr_with("jira.page.refresh_failed", &[("reason", reason)]));
+                cx.notify();
+                return;
+            }
         }
         self.phase = match outcome {
             Outcome::NoBrowser => Phase::NoBrowser,
             Outcome::SignedOut => Phase::SignedOut,
             Outcome::Failed(reason) => Phase::Failed(reason),
+            Outcome::TimedOut => Phase::Failed(tr("jira.page.timed_out")),
             Outcome::Board(board, me) => {
                 self.me = Some(me);
                 self.set_board(Some(board), cx);
+                self.failure_reported = false;
+                if self.banner.take().is_some() {
+                    cx.notify();
+                }
                 Phase::Ready
             }
             Outcome::Boards(boards) => match boards.as_slice() {
@@ -276,6 +314,17 @@ impl JiraPage {
             },
         };
         cx.notify();
+    }
+
+    /// A notice outside the Jira page, once until the board loads again.
+    fn report_failure(&mut self, reason: &str, cx: &mut Context<Self>) {
+        if self.shown || self.failure_reported {
+            return;
+        }
+        self.failure_reported = true;
+        let text = tr_with("jira.page.notice_failed", &[("reason", reason)]);
+        self.app
+            .update(cx, |state, cx| state.raise_notice(text, None, cx));
     }
 
     fn pick_board(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -330,7 +379,7 @@ impl JiraPage {
                 if started.elapsed() > SIGN_IN_TIMEOUT {
                     finish_sign_in_window();
                     this.update(cx, |page, cx| {
-                        page.apply(generation, Outcome::SignedOut, cx)
+                        page.apply(generation, Outcome::SignedOut, false, cx)
                     })
                     .ok();
                     return;
@@ -349,7 +398,7 @@ impl JiraPage {
                     continue;
                 }
                 finish_sign_in_window();
-                this.update(cx, |page, cx| page.apply(generation, outcome, cx))
+                this.update(cx, |page, cx| page.apply(generation, outcome, false, cx))
                     .ok();
                 return;
             }
@@ -441,7 +490,7 @@ impl JiraPage {
         let Some(placed) = place_card(board, &dragged.key, to, before.as_deref()) else {
             return;
         };
-        self.move_error = None;
+        self.banner = None;
         cx.notify();
         if self.phase == Phase::Demo {
             return;
@@ -468,7 +517,10 @@ impl JiraPage {
                 page.moving -= 1;
                 if let Err(error) = answer {
                     page.set_board(Some(previous), cx);
-                    page.move_error = Some(error.to_string());
+                    page.banner = Some(tr_with(
+                        "jira.page.move_failed",
+                        &[("reason", &error.to_string())],
+                    ));
                 }
                 // Jira decides where the issue really lands (a status can map elsewhere,
                 // days in status restart): read the board back.
@@ -1339,7 +1391,7 @@ impl JiraPage {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .children(self.move_error.clone().map(|reason| {
+                .children(self.banner.clone().map(|message| {
                     h_flex()
                         .flex_none()
                         .mx(px(PAGE_PADDING))
@@ -1356,7 +1408,7 @@ impl JiraPage {
                                 .min_w_0()
                                 .text_size(px(13.))
                                 .text_color(theme::text())
-                                .child(tr_with("jira.page.move_failed", &[("reason", &reason)])),
+                                .child(message),
                         )
                         .child(
                             Button::new("jira-move-error-close")
@@ -1364,7 +1416,7 @@ impl JiraPage {
                                 .small()
                                 .icon(IconName::Close)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.move_error = None;
+                                    this.banner = None;
                                     cx.notify();
                                 })),
                         )
@@ -1383,10 +1435,17 @@ impl JiraPage {
                 Some(tr_with("jira.page.no_site_hint", &[("variable", SITE_ENV)])),
             ))
             .into_any_element(),
-            Phase::NoBrowser => centered(notice(
-                tr("jira.page.no_browser"),
-                Some(tr("jira.page.no_browser_hint")),
-            ))
+            Phase::NoBrowser => centered(
+                notice(
+                    tr("jira.page.no_browser"),
+                    Some(tr("jira.page.no_browser_hint")),
+                )
+                .child(
+                    Button::new("jira-no-browser-retry")
+                        .label(tr("common.retry"))
+                        .on_click(cx.listener(|this, _, _, cx| this.connect(false, cx))),
+                ),
+            )
             .into_any_element(),
             Phase::Checking | Phase::Loading => {
                 centered(notice(tr("jira.page.loading"), Some(site))).into_any_element()
