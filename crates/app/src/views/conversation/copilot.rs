@@ -120,6 +120,8 @@ impl ConversationView {
             self.channel_details_open = false;
             self.find_panel = None;
             self.find_subscription = None;
+            self.pr_panel = None;
+            self.pr_subscription = None;
             if let Some(input) = &self.copilot.input {
                 input.update(cx, |input, cx| input.focus(window, cx));
             }

@@ -84,6 +84,7 @@ pub mod pin_banner;
 #[cfg(test)]
 mod popup_tooltip_tests;
 pub mod post_card;
+pub mod pr_panel;
 pub mod prejoin_view;
 pub mod profile_card;
 pub mod proposal_card;

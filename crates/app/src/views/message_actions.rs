@@ -46,6 +46,8 @@ pub struct MessageMenu {
     pub key: String,
     pub react: PickHandler,
     pub reply: Option<Action>,
+    /// The pull requests linked in the message (`owner/repo#n`), each opening the panel.
+    pub pull_requests: Vec<(SharedString, Action)>,
     pub forward: Option<Action>,
     pub forward_multiple: Option<Action>,
     pub copy_link: Option<Action>,
@@ -467,6 +469,53 @@ fn delegate_button(menu: &MessageMenu, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// One pull request opens at once; several open a menu that names each of them.
+fn pull_request_button(menu: &MessageMenu, cx: &App) -> Option<AnyElement> {
+    match menu.pull_requests.as_slice() {
+        [] => None,
+        [(_, open)] => {
+            let open = open.clone();
+            Some(
+                bar_button(element_id("toolbar-pull-request", &menu.key))
+                    .child(icon(IconName::Github, BAR_ICON, theme::text_soft()))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(crate::i18n::tr(
+                            "github.open_in_panel",
+                        ))
+                        .build(window, cx)
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        open(window, cx);
+                    })
+                    .into_any_element(),
+            )
+        }
+        several => {
+            let (entries, pin) = (several.to_vec(), menu.pin.clone());
+            Some(
+                Button::new(element_id("toolbar-pull-requests", &menu.key))
+                    .child(icon(IconName::Github, BAR_ICON, theme::text_soft()))
+                    .custom(bar_variant(cx))
+                    .rounded(px(7.))
+                    .size(px(BAR_BUTTON))
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
+                        entries.iter().fold(popup, |popup, (label, open)| {
+                            let open = open.clone();
+                            popup.item(
+                                PopupMenuItem::new(label.clone())
+                                    .icon(IconName::Github)
+                                    .on_click(move |_, window, cx| open(window, cx)),
+                            )
+                        })
+                    })
+                    .on_open_change(move |open, window, cx| pin(*open, window, cx))
+                    .into_any_element(),
+            )
+        }
+    }
+}
+
 pub fn message_toolbar(menu: MessageMenu, cx: &App) -> AnyElement {
     let hover = menu.hover.clone();
     let mut children: Vec<AnyElement> = menu
@@ -495,6 +544,9 @@ pub fn message_toolbar(menu: MessageMenu, cx: &App) -> AnyElement {
                 })
                 .into_any_element(),
         );
+    }
+    if let Some(button) = pull_request_button(&menu, cx) {
+        children.push(button);
     }
     if !menu.delegate.is_empty() {
         children.push(delegate_button(&menu, cx));

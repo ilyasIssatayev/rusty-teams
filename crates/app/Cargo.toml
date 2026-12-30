@@ -20,8 +20,10 @@ tempfile.workspace = true
 
 [features]
 # The Jira board in the rail. This fork only: upstream has no Jira.
-default = ["jira"]
+default = ["jira", "github"]
 jira = []
+# The pull request panel in chats that share GitHub links. This fork only.
+github = []
 
 [dependencies]
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
@@ -38,6 +40,7 @@ gpui-kit.workspace = true
 regex.workspace = true
 reqwest_client.workspace = true
 graph.workspace = true
+github.workspace = true
 jira.workspace = true
 libloading = "0.8"
 log = "0.4"

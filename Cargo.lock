@@ -288,6 +288,7 @@ dependencies = [
  "chrono",
  "directories",
  "embed-resource",
+ "github",
  "gpui-kit",
  "gpui-pre-reqwest-client",
  "graph",
@@ -3377,6 +3378,19 @@ dependencies = [
  "libc",
  "system-deps 7.0.8",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "github"
+version = "0.9.0"
+dependencies = [
+ "chrono",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "session",
+ "tokio",
+ "url",
 ]
 
 [[package]]

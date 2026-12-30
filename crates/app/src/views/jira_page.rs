@@ -25,7 +25,6 @@ pub const JIRA_ENABLED: bool = cfg!(feature = "jira");
 
 pub const JIRA_BOARD_TAG: &str = "shell/islands/main/jira-board";
 const SITE_ENV: &str = "TEAMS_JIRA_SITE";
-const ENV_FILE: &str = ".env";
 const META_SITE: &str = "jira.site";
 const META_BOARD: &str = "jira.board";
 const SIGN_IN_POLL: Duration = Duration::from_secs(3);
@@ -539,11 +538,7 @@ impl JiraPage {
 /// repository for `cargo run`), wins and is kept in the store, so later starts need neither.
 fn resolve_site(app: &Entity<AppState>, cx: &App) -> Option<String> {
     let store = &app.read(cx).store;
-    let configured = std::env::var(SITE_ENV).ok().or_else(|| {
-        std::fs::read_to_string(ENV_FILE)
-            .ok()
-            .and_then(|text| env_file_value(&text, SITE_ENV))
-    });
+    let configured = crate::local_env::value(SITE_ENV);
     if let Some(site) = configured.and_then(|value| jira::normalize_site(&value)) {
         if store.set_meta(META_SITE, &site).is_err() {
             log::warn!("Jira site not saved");
@@ -555,16 +550,6 @@ fn resolve_site(app: &Entity<AppState>, cx: &App) -> Option<String> {
         .ok()
         .flatten()
         .and_then(|value| jira::normalize_site(&value))
-}
-
-/// The value of `key` in `.env` text: `KEY=value` lines, optionally `export`ed or quoted.
-fn env_file_value(text: &str, key: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let line = line.trim();
-        let line = line.strip_prefix("export ").unwrap_or(line);
-        let (name, value) = line.split_once('=')?;
-        (name.trim() == key).then(|| value.trim().trim_matches(['"', '\'']).to_owned())
-    })
 }
 
 async fn round_trip(site: String, board: Option<u64>) -> Outcome {
@@ -1561,8 +1546,7 @@ impl Render for JiraPage {
 #[cfg(test)]
 mod tests {
     use super::{
-        CARD_GAP, CARD_HEIGHT, COLUMN_GAP, COLUMN_WIDTH, PAGE_PADDING, env_file_value, place_card,
-        visible_cells,
+        CARD_GAP, CARD_HEIGHT, COLUMN_GAP, COLUMN_WIDTH, PAGE_PADDING, place_card, visible_cells,
     };
 
     #[test]
@@ -1645,27 +1629,5 @@ mod tests {
         assert_eq!(columns, 0..3);
         let (columns, _) = visible_cells(0, (2000., 600.), (0., 0.));
         assert!(columns.is_empty());
-    }
-
-    #[test]
-    fn env_file_values_are_read_plain_quoted_or_exported() {
-        let text = "# Jira\nOTHER=1\nTEAMS_JIRA_SITE=example.atlassian.net\n";
-        let site = Some("example.atlassian.net".to_owned());
-        assert_eq!(env_file_value(text, "TEAMS_JIRA_SITE"), site);
-        assert_eq!(
-            env_file_value(
-                "export TEAMS_JIRA_SITE=\"example.atlassian.net\"",
-                "TEAMS_JIRA_SITE"
-            ),
-            site
-        );
-        assert_eq!(
-            env_file_value("# TEAMS_JIRA_SITE=x", "TEAMS_JIRA_SITE"),
-            None
-        );
-        assert_eq!(
-            env_file_value("TEAMS_JIRA_SITES=x", "TEAMS_JIRA_SITE"),
-            None
-        );
     }
 }

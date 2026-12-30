@@ -42,6 +42,8 @@ mod notes_space;
 mod open;
 mod pins;
 mod proposal;
+mod pull_requests;
+pub use pull_requests::{open_pull_request_link, register_pr_link_target};
 mod reactions;
 mod recap;
 mod receipt_fade;
@@ -328,6 +330,9 @@ pub struct ConversationView {
     appear_tracker: appear_tracker::AppearTracker,
     find_panel: Option<Entity<FindPanel>>,
     find_subscription: Option<Subscription>,
+    pr_panel: Option<Entity<crate::views::pr_panel::PrPanel>>,
+    pr_subscription: Option<Subscription>,
+    pr_links: pull_requests::PrLinks,
     group_name: GroupNameSlot,
     clip_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -953,6 +958,9 @@ impl ConversationView {
             appear_tracker: appear_tracker::AppearTracker::default(),
             find_panel: None,
             find_subscription: None,
+            pr_panel: None,
+            pr_subscription: None,
+            pr_links: Default::default(),
             group_name: GroupNameSlot::default(),
             clip_task: None,
             _subscriptions: subscriptions,
@@ -1589,12 +1597,29 @@ impl ConversationView {
             });
         let (delegate, manage_agents) = self.delegate_entries(key, cx);
         let post_followed = self.post_follow(key, cx);
+        let pull_requests = self
+            .message_pull_requests(key, cx)
+            .into_iter()
+            .map(|pr| {
+                let label = SharedString::from(pr.to_string());
+                let (view, key) = (view.clone(), key.to_owned());
+                let open = Rc::new(move |window: &mut Window, cx: &mut App| {
+                    view.update(cx, |this, cx| {
+                        this.set_pinned(&key, false, cx);
+                        this.open_pull_request(pr.clone(), window, cx);
+                    })
+                    .ok();
+                }) as Action;
+                (label, open)
+            })
+            .collect();
         MessageMenu {
             key: key.to_owned(),
             react,
             reply: Some(action(|this, key, window, cx| {
                 this.begin_reply(key, window, cx)
             })),
+            pull_requests,
             forward: Some(action(|this, key, _, cx| this.forward_message(key, cx))),
             forward_multiple: in_chat
                 .then(|| action(|this, key, _, cx| this.start_forward_selection(key, cx))),
@@ -2022,6 +2047,7 @@ impl Render for ConversationView {
         let channel_details = self.render_channel_details(cx);
         let copilot_island = self.render_copilot(cx);
         let find_panel = self.find_panel.clone().filter(|_| !drafting);
+        let pr_panel = self.pr_panel.clone().filter(|_| !drafting);
         let find_overlays = self.header_width(window) < FIND_PANEL_WIDTH + FIND_MIN_TIMELINE_WIDTH;
         let timeline = self.right_press.clear_on_any_press(div());
         let content = v_flex()
@@ -2100,6 +2126,17 @@ impl Render for ConversationView {
                         div()
                             .h_full()
                             .w(px(FIND_PANEL_WIDTH))
+                            .min_w_0()
+                            .flex_shrink(1.)
+                            .when(find_overlays, |slot| {
+                                slot.absolute().top_0().right_0().bottom_0().max_w_full()
+                            })
+                            .child(panel)
+                    }))
+                    .children(pr_panel.map(|panel| {
+                        div()
+                            .h_full()
+                            .w(px(crate::views::pr_panel::PR_PANEL_WIDTH))
                             .min_w_0()
                             .flex_shrink(1.)
                             .when(find_overlays, |slot| {

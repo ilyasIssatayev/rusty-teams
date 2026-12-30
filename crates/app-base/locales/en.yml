@@ -399,6 +399,72 @@ install:
   open_release: Open release
   up_to_date: Rusty Teams is up to date
   update_failed: "Update check failed: %{detail}"
+github:
+  button_tooltip: "Pull requests in this chat (%{count})"
+  open_in_panel: Open pull request
+  panel_title: "Pull requests (%{count})"
+  refresh: Refresh
+  loading: Loading…
+  sign_in_failed: "GitHub could not be read: %{reason}"
+  shared_by: "%{pr} · shared by %{author} · %{date}"
+  open_on_github: Open on GitHub
+  tab_overview: Overview
+  tab_comments: "Comments (%{count})"
+  tab_files: "Files (%{count})"
+  state_open: Open
+  state_draft: Draft
+  state_merged: Merged
+  state_closed: Closed
+  wants_to_merge: "%{author} wants to merge %{head} into %{base}"
+  change_size: "%{files} files · +%{additions} −%{deletions}"
+  approve: Approve
+  approve_confirm: "Approve %{pr}?"
+  approving: Approving…
+  approved: You approved this pull request.
+  approve_failed: "Not approved: %{reason}"
+  own_pr: You cannot approve your own pull request.
+  review_approved: approved
+  review_changes: requested changes
+  no_description: No description
+  show_in_chat: Show in chat
+  no_comments: No comments yet
+  add_comment: Add a comment
+  reply: Reply
+  reply_to: "Reply to %{author}"
+  comment: Comment
+  comment_on_line: "Comment on %{path}:%{line}"
+  comment_on_lines: "Comment on %{path}:%{start}–%{end}"
+  copy: Copy
+  copied: Copied
+  no_diff: No diff to show (binary or too large)
+  compose_placeholder: Write a comment
+  send: Send
+  sending: Sending…
+  tab_review: Review
+  review_intro: Claude Code reads the diff of this pull request and lists the problems it finds. You read them, drop the ones you disagree with, and post the rest as one review.
+  review_data_note: The diff and the description go to Claude Code on this Mac, under your Claude account. It runs in an empty folder without tools, so it reads nothing else and changes nothing.
+  review_start: Review with Claude
+  review_running: Claude is reviewing the diff… This can take a few minutes.
+  review_failed: "The review did not finish: %{reason}"
+  review_unreadable: Claude answered without a list of findings. Try again.
+  review_no_claude: Claude Code (claude) is not installed on this Mac
+  review_claude_failed: Claude Code stopped without a review. Run `claude` once in a terminal to sign in, then try again.
+  review_timed_out: Claude took longer than 8 minutes
+  review_found: "%{count} findings. Click a file to see the line; × leaves a finding out."
+  review_general: "Not on a changed line (these go into the review's summary):"
+  review_nothing_found: Claude found nothing to raise.
+  review_post: "Post all as one review (%{count})"
+  review_post_confirm: "Post %{count} comments to %{pr} as you?"
+  review_post_yes: Post review
+  review_posted: The review is posted on GitHub.
+  review_post_failed: "Not posted: %{reason}"
+  review_again: Review again
+  review_drop: Leave out
+  review_summary_intro: "Code review by Claude Code, read and posted by @%{login}."
+  review_summary_general: "Findings not on a changed line:"
+  severity_high: High
+  severity_medium: Medium
+  severity_low: Low
 jira:
   page:
     empty_column: No issues

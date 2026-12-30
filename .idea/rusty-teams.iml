@@ -36,6 +36,7 @@
       <sourceFolder url="file://$MODULE_DIR$/crates/store/tests" isTestSource="true" />
       <sourceFolder url="file://$MODULE_DIR$/crates/webview/examples" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/crates/webview/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/crates/github/src" isTestSource="false" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
     </content>
     <orderEntry type="inheritedJdk" />

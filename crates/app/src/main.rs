@@ -21,6 +21,7 @@ mod linux_install;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod linux_park;
 mod linux_update;
+mod local_env;
 #[cfg(target_os = "macos")]
 mod mac_dock_icon;
 #[cfg(any(target_os = "macos", test))]

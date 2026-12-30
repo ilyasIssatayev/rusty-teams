@@ -37,6 +37,15 @@ impl ConversationView {
             self.find_panel = None;
             self.find_subscription = None;
         }
+        // The pull request panel lists one chat's links: another chat closes it.
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|current| current.selection != selection)
+        {
+            self.pr_panel = None;
+            self.pr_subscription = None;
+        }
         self.stop_typing(cx);
         self.stop_reply_typing(cx);
         let next_conversation_id = selection.conversation_id().to_owned();

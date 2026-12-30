@@ -189,6 +189,8 @@ impl ConversationView {
         if self.channel_details_open {
             self.find_panel = None;
             self.find_subscription = None;
+            self.pr_panel = None;
+            self.pr_subscription = None;
             self.refresh_shared_items(cx);
         }
         cx.notify();
